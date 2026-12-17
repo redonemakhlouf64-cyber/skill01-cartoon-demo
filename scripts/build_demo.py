@@ -149,8 +149,12 @@ def animate(ctx):
 
     # ---------------- s06 ball rolls to a stop (close follow) -------------
     s, e = SHOTS[5][1], SHOTS[5][2]
+    # camera sits north of the road so the view ray to BALL_STOP passes
+    # through the 1.2 m gap in the hedge row (y 6.9..8.1) — the original
+    # y=5.0 position clipped the hedge corner and occluded the ball
+    # (verified on storyboard stills 2026-12-17)
     rig.shot(s, e, preset="tracking_side", subject=ball,
-             offset=(2.6, 1.0, 0.9), aim=(0, 0, 0.35), move="push_in",
+             offset=(2.6, 3.4, 1.1), aim=(0, 0, 0.35), move="push_in",
              move_amt=0.5, lens=40,
              aim_end=(BALL_STOP[0], BALL_STOP[1], 0.55))
     kit.roll_move(ball, s, e - 20, BALL_ESCAPE, BALL_STOP)
@@ -188,8 +192,12 @@ def animate(ctx):
     kit.key_location(mia.root, s - 1, MIA_JOIN)
     mia.root.rotation_euler = (0, 0, math.radians(-35))
     sam.root.rotation_euler = (0, 0, math.radians(-25))
+    # offset west of the house band (houses span x 8.5..15): the original
+    # +7.5 x offset put the camera INSIDE a house (brown-wall frames,
+    # verified on storyboard stills 2026-12-17). x=4.6 keeps the whole
+    # view ray west of the hedge row (x 5.7..6.9) and east sidewalk clear.
     rig.shot(s, e, preset="crane_up_wide", subject=sam,
-             offset=(7.5, -9.5, 2.4), aim=(0, 0, 1.5), move="crane_up",
+             offset=(-1.0, -8.6, 2.8), aim=(0, 0, 1.5), move="crane_up",
              move_amt=4.5, lens=26)
     kit.wave(sam, s + 20, dur=55)
     kit.wave(mia, s + 35, dur=45)
