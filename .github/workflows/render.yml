@@ -1,0 +1,198 @@
+# render.yml — SKILL 01 sharded Cycles render (dispatch-only).
+#
+# Canonical template: skill-01/production/ci/render.yml
+# Clone into a project as .github/workflows/render.yml and adjust
+# PROJECT, SCRIPT, and artifact names. Proven pattern from two shipped
+# projects (Blender 4.5.17, cached, N parallel shards -> finalize concat).
+#
+# Usage:  gh workflow run render.yml -f preset=final -f shards=24
+name: Render (sharded Cycles)
+
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: "Quality preset (final = 1080x1920 @ 16 spp; preview = 540x960 @ 4 spp)"
+        required: true
+        type: choice
+        default: final
+        options:
+          - final
+          - preview
+          - standard
+          - 4k
+      shards:
+        description: "Parallel render jobs (4-32)"
+        required: true
+        type: string
+        default: "24"
+      audio:
+        description: "Mux audio/mix.wav into the final video"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: skill01-render-${{ github.ref }}-${{ inputs.preset }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BLENDER_VERSION: "4.5.17"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      preset: ${{ steps.plan.outputs.preset }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build render plan
+        id: plan
+        run: |
+          python3 scripts/render_plan.py --plan "${{ inputs.shards }}" \
+            --preset "${{ inputs.preset }}" \
+            --plan-out output/plan.json --matrix-out output/matrix.json
+          {
+            echo "preset=${{ inputs.preset }}"
+            echo "matrix<<EOF_MATRIX"
+            cat output/matrix.json
+            echo "EOF_MATRIX"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-${{ github.run_number }}
+          path: output/plan.json
+          retention-days: 14
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 24
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blender
+        uses: actions/cache@v4
+        with:
+          path: |
+            .blender-cache
+            .blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v2
+
+      - name: Install Blender
+        env:
+          BLENDER_CACHE_DIR: ${{ github.workspace }}/.blender-cache
+          BLENDER_HOME: ${{ github.workspace }}/.blender
+        run: bash .github/scripts/install_blender.sh
+
+      - name: Pure-python tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Render ${{ matrix.name }} (frames ${{ matrix.start }}-${{ matrix.end }})
+        run: |
+          mkdir -p output/frames
+          "$BLENDER_BIN" -b --python-exit-code 1 --python scripts/build_demo.py -- \
+            --start "${{ matrix.start }}" --end "${{ matrix.end }}" \
+            --preset "${{ inputs.preset }}" --out output/frames
+
+      - name: Verify shard frame count
+        run: |
+          n=$(ls output/frames/*.png 2>/dev/null | wc -l)
+          expected=$(( ${{ matrix.end }} - ${{ matrix.start }} + 1 ))
+          echo "Shard rendered $n frames (expected $expected)"
+          test "$n" -eq "$expected"
+
+      - name: Upload frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ github.run_number }}-${{ matrix.name }}
+          path: output/frames/*.png
+          compression-level: 0
+          retention-days: 7
+
+  finalize:
+    needs: [plan, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Download all frame shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-${{ github.run_number }}-shard-*
+          path: output/frames
+          merge-multiple: true
+
+      - name: Finalize video (encode + optional audio + sha256)
+        run: |
+          python3 scripts/finalize.py \
+            --preset "${{ inputs.preset }}" \
+            --frames output/frames \
+            ${{ inputs.audio && '--audio audio/mix.wav' || '' }} \
+            --out "output/demo_${{ inputs.preset }}.mp4" \
+            --report output/finalize_report.json
+
+      - name: Upload final video + QC
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video-${{ inputs.preset }}-${{ github.run_number }}
+          path: |
+            output/demo_${{ inputs.preset }}.mp4
+            output/demo_${{ inputs.preset }}.mp4.sha256
+            output/finalize_report.json
+          retention-days: 30
+
+  storyboard:
+    # cheap stills pass for the storyboard gate (dispatch with preset=preview)
+    if: ${{ inputs.preset == 'preview' }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Blender
+        uses: actions/cache@v4
+        with:
+          path: |
+            .blender-cache
+            .blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-v2
+      - name: Install Blender
+        env:
+          BLENDER_CACHE_DIR: ${{ github.workspace }}/.blender-cache
+          BLENDER_HOME: ${{ github.workspace }}/.blender
+        run: bash .github/scripts/install_blender.sh
+      - name: Render storyboard stills (3 per shot)
+        run: |
+          mkdir -p output/stills
+          "$BLENDER_BIN" -b --python-exit-code 1 --python scripts/build_demo.py -- \
+            --stills output/stills --preset preview
+      - name: Contact sheets
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -loglevel error -pattern_type glob \
+            -i 'output/stills/*.png' -vf "scale=300:-1,tile=6x4:padding=6" \
+            output/sheet_%d.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stills-storyboard-preview-${{ github.run_number }}
+          path: |
+            output/stills/*.png
+            output/sheet_*.jpg
+          retention-days: 7
