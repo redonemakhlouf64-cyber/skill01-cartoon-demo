@@ -62,6 +62,7 @@ jobs:
             echo "preset=${{ inputs.preset }}"
             echo "matrix<<EOF_MATRIX"
             cat output/matrix.json
+            echo ""          # matrix.json may lack a trailing newline
             echo "EOF_MATRIX"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4

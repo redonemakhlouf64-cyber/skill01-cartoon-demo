@@ -47,8 +47,12 @@ def main(argv=None):
     os.makedirs(os.path.dirname(args.matrix_out) or ".", exist_ok=True)
     with open(args.plan_out, "w") as fh:
         json.dump(plan, fh, indent=1)
+        fh.write("\n")
     with open(args.matrix_out, "w") as fh:
         json.dump({"include": shards}, fh)
+        fh.write("\n")   # trailing newline: keeps heredoc delimiters on their
+                         # own line when the workflow cats this into
+                         # $GITHUB_OUTPUT
     print("plan: %d frames -> %d shards (%s)" %
           (args.total, len(shards), args.preset))
     return 0
