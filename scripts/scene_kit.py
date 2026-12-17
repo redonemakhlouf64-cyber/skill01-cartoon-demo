@@ -819,8 +819,14 @@ def configure_render(preset="final", frame_start=1, frame_end=90,
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_mode = "RGB"
     try:
+        sc.cycles.device = "CPU"
         sc.cycles.samples = spp
         sc.cycles.use_denoising = True
+        sc.cycles.denoiser = "OPENIMAGEDENOISE"
+        try:
+            sc.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
+        except Exception:
+            pass
         sc.cycles.adaptive_threshold = 0.01
         sc.cycles.max_bounces = 4
         sc.render.film_transparent = False

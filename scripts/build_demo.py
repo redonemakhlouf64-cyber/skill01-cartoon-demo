@@ -58,6 +58,14 @@ MIA_JOIN = (4.4, 8.4, 0)            # joins for the finale
 
 def build():
     """Build the whole scene once; shots keyframe the same objects."""
+    # Deterministic scene: wipe the factory startup (default Cube/Camera/
+    # Light) exactly like the shipped mystery-reel pipeline does. Without
+    # this, renders silently use the default startup camera — which sat
+    # inside the hero tree's foliage (verified black-frame root cause,
+    # 2026-12-17).
+    import bpy
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
     kit.configure_render(preset="final", frame_start=1, frame_end=TOTAL_FRAMES,
                          out_dir="output/frames")
     kit.light_day()
@@ -73,6 +81,7 @@ def build():
                          mat=ball_mat, loc=BALL_HOME)
 
     rig = kit.CameraRig(name="cam_main")
+    bpy.context.scene.camera = rig.camera   # required: renders pick THIS cam
     return dict(street=street, mia=mia, sam=sam, ball=ball, rig=rig)
 
 

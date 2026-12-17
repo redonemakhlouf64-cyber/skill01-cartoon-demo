@@ -303,7 +303,8 @@ def make_fake_bpy():
     )
     bpy.context = types.SimpleNamespace(scene=FakeScene(bpy.data.objects))
     bpy.ops = types.SimpleNamespace(
-        render=types.SimpleNamespace(render=MagicMock()))
+        render=types.SimpleNamespace(render=MagicMock()),
+        wm=types.SimpleNamespace(read_factory_settings=MagicMock()))
     return bpy
 
 
@@ -508,6 +509,11 @@ class TestDemo(unittest.TestCase):
         self.assertIn("sam_root", names)
         self.assertIn("ball", names)
         self.assertGreater(len(names), 60)
+
+    def test_scene_camera_assigned(self):
+        # regression: unset scene.camera made renders use the default
+        # startup camera (which sat inside the hero tree -> black frames)
+        self.assertIs(self.bpy.context.scene.camera, self.ctx["rig"].camera)
 
     def test_camera_animated_across_all_shots(self):
         rig = self.ctx["rig"]
