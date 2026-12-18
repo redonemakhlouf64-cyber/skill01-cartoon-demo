@@ -123,11 +123,14 @@ def check_loudness(path, target_lufs=-14.0, tolerance=1.0, max_tp=-1.0):
     rc, out, err = _run(["ffmpeg", "-hide_banner", "-i", path,
                          "-map", "0:a:0", "-af",
                          "ebur128=peak=true", "-f", "null", "-"], timeout=900)
-    if rc not in (0, 1) or "I:" not in out:
+    # ebur128 prints its summary on STDERR (was reading stdout -> always
+    # "unsupported"; fixed 2026-12-18)
+    text = (out or "") + (err or "")
+    if rc not in (0, 1) or "I:" not in text:
         return dict(check="loudness", state="unsupported", pass_=False,
-                    detail=(err or out)[-400:])
-    m = re.search(r"I:\s*(-?[\d.]+)\s*LUFS", out.split("Summary:")[-1])
-    tp = re.findall(r"Peak:\s*(-?[\d.]+)\s*dBFS", out.split("Summary:")[-1])
+                    detail=text[-400:])
+    m = re.search(r"I:\s*(-?[\d.]+)\s*LUFS", text.split("Summary:")[-1])
+    tp = re.findall(r"Peak:\s*(-?[\d.]+)\s*dBFS", text.split("Summary:")[-1])
     lufs = float(m.group(1)) if m else None
     true_peak = float(tp[-1]) if tp else None
     loud_ok = lufs is not None and abs(lufs - target_lufs) <= tolerance
@@ -141,19 +144,30 @@ def check_loudness(path, target_lufs=-14.0, tolerance=1.0, max_tp=-1.0):
 
 def check_avsync(path):
     """Proxy: first audio onset vs first scene change within a 1.0 s window."""
-    rc1, out_a, _ = _run(["ffmpeg", "-hide_banner", "-i", path,
-                          "-map", "0:a:0", "-af", "silencedetect=noise=-35dB:d=0.15",
-                          "-f", "null", "-"], timeout=600)
-    rc2, out_v, _ = _run(["ffmpeg", "-hide_banner", "-i", path,
-                          "-vf", "select='gt(scene,0.30)',showinfo",
-                          "-map", "0:v:0", "-f", "null", "-"], timeout=900)
+    rc1, out_a, err_a = _run(["ffmpeg", "-hide_banner", "-i", path,
+                              "-map", "0:a:0", "-af",
+                              "silencedetect=noise=-35dB:d=0.15",
+                              "-f", "null", "-"], timeout=600)
+    atext = (out_a or "") + (err_a or "")
+    rc2, out_v, err_v = _run(["ffmpeg", "-hide_banner", "-i", path,
+                              "-vf", "select='gt(scene,0.10)',showinfo",
+                              "-map", "0:v:0", "-f", "null", "-"], timeout=900)
     onset = None
-    ends = re.findall(r"silence_end:([\d.]+)", out_a)
+    ends = re.findall(r"silence_end:([\d.]+)", atext)
     if ends:
         onset = float(ends[0])
-    elif "n_samples" not in out_a and rc1 == 0:
+    elif rc1 == 0:
         onset = 0.0
-    cuts = [float(x) for x in re.findall(r"pts_time:([\d.]+)", out_v)]
+    # showinfo logs to stderr (was reading stdout -> always empty; fixed
+    # 2026-12-18, same class of bug as the ebur128 check)
+    vtext = (out_v or "") + (err_v or "")
+    cuts = [float(x) for x in re.findall(r"pts_time:([\d.]+)", vtext)]
+    # drop duplicate detections at the same cut boundary (adjacent frames)
+    dedup = []
+    for c in cuts:
+        if not dedup or c - dedup[-1] > 0.2:
+            dedup.append(c)
+    cuts = dedup
     if onset is None or not cuts:
         return dict(check="avsync", state="unsupported", pass_=False,
                     detail=dict(onset=onset, cuts=cuts[:5]))

@@ -119,16 +119,93 @@ def build_mix(audio_dir, duration_s, events=None, music_gain=MUSIC_GAIN,
     return [v * scale for v in out]
 
 
+def master_loudness(wav_path, i_lufs=-14.0, tp_db=-1.5, lra=11.0):
+    """EBU R128 mastering pass via ffmpeg loudnorm (dynamic mode).
+
+    Peak-normalized mixes land far below the -14 LUFS delivery target
+    (measured -23.4 LUFS on the demo, 2026-12-18); loudnorm raises the
+    integrated level and holds true peak under the ceiling. Returns a
+    dict of measured values, or None when ffmpeg is unavailable (caller
+    keeps the unmastered file).
+    """
+    import shutil, subprocess, tempfile
+    if not shutil.which("ffmpeg"):
+        return None
+    tmp = wav_path + ".master.wav"
+    # extra TP headroom below the delivery ceiling so the correction
+    # trim can raise loudness without breaching -1.0 dBFS
+    filt = ("loudnorm=I=%.1f:TP=%.1f:LRA=%.1f:print_format=summary"
+            % (i_lufs, tp_db - 0.7, lra))
+    rc = subprocess.call(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-i", wav_path, "-af", filt,
+         "-ar", "48000", "-c:a", "pcm_s16le", tmp],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if rc != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return None
+    os.replace(tmp, wav_path)
+
+    def _measure():
+        p = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-i", wav_path, "-af",
+             "ebur128=peak=true", "-f", "null", "-"],
+            capture_output=True, text=True)
+        text = p.stdout + p.stderr
+        import re
+        m = re.search(r"I:\s*(-?[\d.]+)\s*LUFS", text.split("Summary:")[-1])
+        tp = re.findall(r"Peak:\s*(-?[\d.]+)\s*dBFS",
+                        text.split("Summary:")[-1])
+        return (float(m.group(1)) if m else None,
+                float(tp[-1]) if tp else None)
+
+    # dynamic loudnorm undershoots the target by ~1 dB on transient-heavy
+    # mixes; trim linearly (loudnorm ran with extra TP headroom so the
+    # trim can never push true peak past the -1.0 dBFS delivery ceiling)
+    for _ in range(2):
+        lufs, tp = _measure()
+        if lufs is None:
+            break
+        gain = i_lufs - lufs
+        if gain <= 0.05:
+            break
+        if tp is not None:
+            # trim as much as fits under the delivery true-peak ceiling
+            gain = min(gain, (-1.15) - tp)
+            if gain <= 0.05:
+                break
+        subprocess.call(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-i", wav_path, "-af", "volume=%.2fdB" % gain,
+             "-c:a", "pcm_s16le", tmp],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, wav_path)
+    lufs, tp = _measure()
+    return dict(integrated_lufs=lufs, true_peak_db=tp)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--audio-dir", default="audio")
     ap.add_argument("--out", default="audio/mix.wav")
     ap.add_argument("--duration", type=float, default=36.0)
+    ap.add_argument("--no-master", action="store_true",
+                    help="skip the EBU R128 loudnorm pass")
     args = ap.parse_args()
     samples = build_mix(args.audio_dir, args.duration)
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     write_wav(args.out, samples)
     print("wrote %s (%.1f s)" % (args.out, args.duration))
+    if not args.no_master:
+        res = master_loudness(args.out)
+        if res is None:
+            print("warning: loudnorm pass skipped (ffmpeg missing) -- "
+                  "mix is peak-normalized only")
+        else:
+            print("mastered: I=%s LUFS true_peak=%s dBFS"
+                  % (res["integrated_lufs"], res["true_peak_db"]))
 
 
 if __name__ == "__main__":
